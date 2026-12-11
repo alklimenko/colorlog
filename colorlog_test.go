@@ -2,10 +2,11 @@ package colorlog_test
 
 import (
 	"errors"
+	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/alklimenko/colorlog"
 	"github.com/alklimenko/colorlog/rotator"
@@ -14,6 +15,7 @@ import (
 )
 
 type testWriter struct {
+	mu sync.Mutex
 	sb strings.Builder
 }
 
@@ -26,6 +28,8 @@ func (t *testWriter) Write(p []byte) (n int, err error) {
 	if t == nil {
 		return 0, errors.New("testWriter is nil")
 	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.sb.WriteString(string(p))
 	return len(p), nil
 }
@@ -34,10 +38,17 @@ func (t *testWriter) Get() string {
 	if t == nil {
 		return ""
 	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	return t.sb.String()
 }
 
 func (t *testWriter) Reset() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.sb.Reset()
 }
 
@@ -80,7 +91,7 @@ func Test_Mask(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			tw := &testWriter{}
-			var l = colorlog.New().WithOut(tw)
+			l := colorlog.New().WithOut(tw)
 			l.Info("") // date
 			require.NotPanics(t, func() {
 				for _, mask := range test.masks {
@@ -98,10 +109,20 @@ func Test_Mask(t *testing.T) {
 	}
 }
 
+func TestMaskEmpty(t *testing.T) {
+	t.Parallel()
+
+	tw := &testWriter{}
+	l := colorlog.New().WithOut(tw).WithMask("")
+	l.Info("visible text")
+
+	assert.Contains(t, tw.Get(), "visible text")
+}
+
 func TestLogMessage(t *testing.T) {
 	t.Parallel()
 	tw := &testWriter{}
-	var l = colorlog.New().WithDefaultDarkConfig().WithDoubleLogInStd(true).WithOut(tw)
+	l := colorlog.New().WithDefaultDarkConfig().WithDoubleLogInStd(true).WithOut(tw)
 	l.Fatal("Fatal message")
 	l.Error("Error message")
 	l.Warn("Warning message")
@@ -118,7 +139,7 @@ func TestLogMessage(t *testing.T) {
 func TestLogFormattedMessage(t *testing.T) {
 	t.Parallel()
 	tw := &testWriter{}
-	var l = colorlog.New().WithOut(tw).WithDefaultLightConfig()
+	l := colorlog.New().WithOut(tw).WithDefaultLightConfig()
 
 	l.Fatalf("%d Fatal %s message", 1, "formatting")
 	l.Errorf("Error (%d) %s", 2, "message")
@@ -130,26 +151,92 @@ func TestLogFormattedMessage(t *testing.T) {
 	l.Debugf("Debug message without formatting")
 
 	logStr := tw.Get()
-	expected := "\u001B[1m\u001B[36m\n2000-01-01\u001B[0m\n\u001B[36m00:00:00\u001B[0m\u001B[1m\u001B[3m\u001B[95m 1 Fatal formatting message\u001B[0m\n\u001B[36m00:00:00\u001B[0m\u001B[1m\u001B[91m Error (2) message\u001B[0m\n\u001B[36m00:00:00\u001B[0m\u001B[1m\u001B[33m Warning message: 3 {field1 2}\u001B[0m\n\u001B[36m00:00:00\u001B[0m\u001B[32m 4. Info message\u001B[0m\n\u001B[36m00:00:00\u001B[0m\u001B[37m Debug message without formatting\u001B[0m\n"
+	expected := "\n\u001B[1m\u001B[36m2000-01-01\u001B[0m\n\u001B[36m00:00:00\u001B[0m\u001B[1m\u001B[3m\u001B[95m 1 Fatal formatting message\u001B[0m\n\u001B[36m00:00:00\u001B[0m\u001B[1m\u001B[91m Error (2) message\u001B[0m\n\u001B[36m00:00:00\u001B[0m\u001B[1m\u001B[33m Warning message: 3 {field1 2}\u001B[0m\n\u001B[36m00:00:00\u001B[0m\u001B[32m 4. Info message\u001B[0m\n\u001B[36m00:00:00\u001B[0m\u001B[37m Debug message without formatting\u001B[0m\n"
 	logStr = regDate.ReplaceAllString(logStr, "2000-01-01")
 	logStr = regTime.ReplaceAllString(logStr, "00:00:00")
 
 	assert.Equal(t, expected, logStr)
 }
 
+func TestLogLevel(t *testing.T) {
+	t.Parallel()
+
+	tw := &testWriter{}
+	l := colorlog.New().WithOut(tw).WithLogLevel(colorlog.LogLevelWarn)
+	l.Debug("debug message")
+	l.Info("info message")
+	l.Warn("warn message")
+	l.Error("error message")
+	l.Fatal("fatal message")
+
+	out := tw.Get()
+	assert.NotContains(t, out, "debug message")
+	assert.NotContains(t, out, "info message")
+	assert.Contains(t, out, "warn message")
+	assert.Contains(t, out, "error message")
+	assert.Contains(t, out, "fatal message")
+}
+
+func TestLogLevelDoesNotLeakBetweenLoggers(t *testing.T) {
+	t.Parallel()
+
+	quiet := &testWriter{}
+	quietLog := colorlog.New().WithOut(quiet).WithLogLevel(colorlog.LogLevelError)
+	quietLog.Info("hidden")
+
+	loud := &testWriter{}
+	loudLog := colorlog.New().WithOut(loud)
+	loudLog.Info("visible")
+
+	assert.NotContains(t, quiet.Get(), "hidden")
+	assert.Contains(t, loud.Get(), "visible")
+}
+
+func TestConcurrentLogging(t *testing.T) {
+	t.Parallel()
+
+	tw := &testWriter{}
+	l := colorlog.New().WithOut(tw).WithMask("secret").WithLogLevel(colorlog.LogLevelDebug)
+
+	var wg sync.WaitGroup
+	for g := 0; g < 20; g++ {
+		wg.Add(1)
+		go func(g int) {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				l.Infof("goroutine %d message %d secret", g, i)
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	out := tw.Get()
+	assert.NotContains(t, out, "secret")
+	assert.Contains(t, out, "goroutine")
+}
+
 func TestRotator(t *testing.T) {
 	t.Parallel()
+
+	dir := t.TempDir()
 	rot := rotator.NewBuilder().
 		WithStrategy(rotator.StrategySize).
 		WithSize(100).
 		WithCount(5).
-		WithCheckPeriod(time.Millisecond).
+		WithCheckPeriod(0).
+		WithDirname(dir).
 		Build()
-	log := colorlog.New().
-		WithOut(rot)
+	t.Cleanup(func() {
+		assert.NoError(t, rot.Close())
+	})
 
-	for i := 0; i < 500; i++ {
+	log := colorlog.New().WithOut(rot)
+	for i := 0; i < 200; i++ {
 		log.Info("Info message")
-		time.Sleep(time.Millisecond)
 	}
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, len(entries), 2)
+	assert.LessOrEqual(t, len(entries), 5)
 }

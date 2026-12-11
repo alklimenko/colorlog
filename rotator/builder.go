@@ -3,8 +3,6 @@ package rotator
 import (
 	"os"
 	"time"
-
-	"github.com/djherbis/times"
 )
 
 const (
@@ -13,64 +11,21 @@ const (
 	defaultCheckPeriod = time.Second
 )
 
-type builder struct {
+// Builder configures and creates a Rotator. The zero value is not usable;
+// create one with NewBuilder.
+type Builder struct {
 	r Rotator
 }
 
-func (b *builder) WithStrategy(strategy Strategy) *builder {
-	if strategy == StrategyPeriod && !times.HasBirthTime {
-		panic("os not supported file birthtime")
-	}
-	b.r.options.Strategy = strategy
-	return b
-}
-
-func (b *builder) WithSize(size int64) *builder {
-	b.r.options.Size = size
-	return b
-}
-
-func (b *builder) WithPeriod(period time.Duration) *builder {
-	b.r.options.Period = period
-	return b
-}
-
-func (b *builder) WithFilePrefix(filePrefix string) *builder {
-	b.r.options.FilePrefix = filePrefix
-	return b
-}
-
-func (b *builder) WithCount(count int) *builder {
-	b.r.options.Count = count
-	return b
-}
-
-func (b *builder) WithExt(ext string) *builder {
-	b.r.options.Ext = ext
-	return b
-}
-
-func (b *builder) WithDirname(dirname string) *builder {
-	b.r.options.Dirname = dirname
-	return b
-}
-
-func (b *builder) WithCheckPeriod(checkPeriod time.Duration) *builder {
-	b.r.options.CheckPeriod = checkPeriod
-	return b
-}
-
-func (b *builder) Build() *Rotator {
-	b.r.filename = getFilename(b.r.options.Dirname, b.r.options.FilePrefix, b.r.options.Ext, 0)
-	return &b.r
-}
-
-func NewBuilder() *builder {
+// NewBuilder returns a builder with default options.
+func NewBuilder() *Builder {
 	wd, err := os.Getwd()
 	if err != nil {
-		panic(err)
+		// A failure to determine the working directory must not panic in a
+		// library. A relative path keeps the logger usable.
+		wd = "."
 	}
-	return &builder{
+	return &Builder{
 		r: Rotator{
 			options: Options{
 				Strategy:    StrategyNone,
@@ -85,4 +40,61 @@ func NewBuilder() *builder {
 			filename: getFilename(wd, defaultPrefix, defaultExt, 0),
 		},
 	}
+}
+
+// WithStrategy sets the rotation strategy.
+func (b *Builder) WithStrategy(strategy Strategy) *Builder {
+	b.r.options.Strategy = strategy
+	return b
+}
+
+// WithSize sets the maximum file size for StrategySize, in bytes.
+func (b *Builder) WithSize(size int64) *Builder {
+	b.r.options.Size = size
+	return b
+}
+
+// WithPeriod sets the rotation period for StrategyPeriod.
+func (b *Builder) WithPeriod(period time.Duration) *Builder {
+	b.r.options.Period = period
+	return b
+}
+
+// WithFilePrefix sets the file name prefix. The default is "log_".
+func (b *Builder) WithFilePrefix(filePrefix string) *Builder {
+	b.r.options.FilePrefix = filePrefix
+	return b
+}
+
+// WithCount sets the total number of files to keep, including the current
+// one. Values below 1 keep a single file.
+func (b *Builder) WithCount(count int) *Builder {
+	b.r.options.Count = count
+	return b
+}
+
+// WithExt sets the file extension. A leading dot is optional. The default is
+// ".log".
+func (b *Builder) WithExt(ext string) *Builder {
+	b.r.options.Ext = ext
+	return b
+}
+
+// WithDirname sets the directory for log files. The directory is created on
+// the first write if it does not exist.
+func (b *Builder) WithDirname(dirname string) *Builder {
+	b.r.options.Dirname = dirname
+	return b
+}
+
+// WithCheckPeriod sets the minimum interval between rotation checks.
+func (b *Builder) WithCheckPeriod(checkPeriod time.Duration) *Builder {
+	b.r.options.CheckPeriod = checkPeriod
+	return b
+}
+
+// Build returns a configured Rotator.
+func (b *Builder) Build() *Rotator {
+	b.r.filename = getFilename(b.r.options.Dirname, b.r.options.FilePrefix, b.r.options.Ext, 0)
+	return &b.r
 }
